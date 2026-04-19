@@ -1,0 +1,1655 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECIClibrary · Bookshelf</title>
+  <meta name="theme-color" content="#d97706">
+  <meta name="description" content="Personal book library viewer">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='96' fill='%230c0a09'/><text x='256' y='320' font-family='Georgia' font-size='280' font-weight='bold' fill='%23d97706' text-anchor='middle'>B</text></svg>">
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+
+    :root {
+      --bg-deep: #0c0a09;
+      --bg-card: #1c1917;
+      --bg-elevated: #292524;
+      --text-primary: #fafaf9;
+      --text-secondary: #a8a29e;
+      --text-muted: #78716c;
+      --accent: #d97706;
+      --accent-glow: rgba(217, 119, 6, 0.15);
+      --border: rgba(168, 85, 247, 0.12);
+      --font-display: 'Cormorant Garamond', Georgia, serif;
+      --font-body: 'DM Sans', -apple-system, sans-serif;
+      --green: #22c55e;
+      --red: #ef4444;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: var(--font-body);
+      background: var(--bg-deep);
+      color: var(--text-primary);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
+      opacity: 0.03;
+      pointer-events: none;
+      z-index: 9999;
+    }
+
+    header {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 100;
+      padding: 20px 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: linear-gradient(to bottom, var(--bg-deep) 0%, transparent 100%);
+    }
+
+    .logo {
+      font-family: var(--font-display);
+      font-size: 1.6rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+    }
+
+    .logo span { color: var(--accent); }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .source-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .source-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    .source-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-family: var(--font-body);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .source-btn:hover { border-color: var(--text-muted); }
+
+    .source-btn.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-glow);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+
+    .status-dot.online { background: var(--green); box-shadow: 0 0 4px var(--green); }
+    .status-dot.offline { background: var(--red); box-shadow: 0 0 4px var(--red); }
+
+    .search-container { position: relative; width: 260px; }
+
+    .search-input {
+      width: 100%;
+      padding: 12px 20px 12px 48px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 100px;
+      color: var(--text-primary);
+      font-size: 14px;
+      font-family: var(--font-body);
+      outline: none;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .search-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    .search-input::placeholder { color: var(--text-muted); }
+
+    .search-icon {
+      position: absolute;
+      left: 18px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .subject-filter {
+      position: relative;
+    }
+
+    .subject-select {
+      padding: 8px 32px 8px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text-primary);
+      font-size: 13px;
+      font-family: var(--font-body);
+      cursor: pointer;
+      outline: none;
+      appearance: none;
+      min-width: 160px;
+    }
+
+    .subject-select:focus {
+      border-color: var(--accent);
+    }
+
+    .subject-filter::after {
+      content: '▼';
+      position: absolute;
+      right: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 10px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    main {
+      padding: 120px 40px 60px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    .stats-bar {
+      display: flex;
+      align-items: center;
+      margin-bottom: 48px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .stats-count {
+      font-family: var(--font-display);
+      font-size: 3.5rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1;
+    }
+
+    .stats-label {
+      font-size: 14px;
+      color: var(--text-secondary);
+      letter-spacing: 0.05em;
+      margin-left: 16px;
+    }
+
+    .global-progress {
+      margin-top: 12px;
+      display: none;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .global-progress-bar-wrap {
+      flex: 1;
+      max-width: 300px;
+      height: 3px;
+      background: var(--bg-elevated);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .global-progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+      border-radius: 2px;
+      width: 0%;
+      transition: width 0.3s ease;
+      background-image: linear-gradient(
+        45deg,
+        rgba(255,255,255,0.15) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255,255,255,0.15) 50%,
+        rgba(255,255,255,0.15) 75%,
+        transparent 75%,
+        transparent
+      );
+      background-size: 30px 30px;
+      animation: progress-stripe 1s linear infinite;
+    }
+
+    .global-progress-text {
+      font-size: 11px;
+      color: var(--text-muted);
+      min-width: 100px;
+    }
+
+    .bg-cache-progress {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .bg-cache-bar-wrap {
+      flex: 1;
+      max-width: 200px;
+      height: 3px;
+      background: var(--bg-elevated);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .bg-cache-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+      border-radius: 2px;
+      width: 0%;
+      transition: width 0.3s ease;
+      background-image: linear-gradient(
+        45deg,
+        rgba(255,255,255,0.15) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255,255,255,0.15) 50%,
+        rgba(255,255,255,0.15) 75%,
+        transparent 75%,
+        transparent
+      );
+      background-size: 30px 30px;
+      animation: progress-stripe 1s linear infinite;
+    }
+
+    .book-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 32px;
+    }
+
+    .book-card {
+      position: relative;
+      cursor: pointer;
+      animation: fadeInUp 0.5s cubic-bezier(0.4, 0, 0.2, 1) backwards;
+    }
+
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(20px); }
+    }
+
+    .book-cover-wrap {
+      position: relative;
+      aspect-ratio: 2/3;
+      border-radius: 12px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #292524 0%, #1c1917 100%);
+      margin-bottom: 16px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 10px 20px -5px rgba(0, 0, 0, 0.4);
+    }
+
+    .book-cover {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: transform 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .book-card:hover .book-cover { transform: scale(1.05); }
+
+    .book-cover-placeholder {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 48px;
+      opacity: 0.3;
+    }
+
+    .book-spine {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 8px;
+      background: linear-gradient(to right, rgba(0,0,0,0.4), transparent);
+    }
+
+    .book-info { padding-left: 4px; }
+
+    .book-title {
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 4px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.3;
+      transition: color 0.2s;
+    }
+
+    .book-card:hover .book-title { color: var(--accent); }
+
+    .book-author { font-size: 13px; color: var(--text-secondary); margin-bottom: 8px; }
+
+    .empty-state { text-align: center; padding: 120px 40px; }
+
+    .empty-icon { font-size: 80px; margin-bottom: 24px; opacity: 0.2; }
+
+    .empty-title {
+      font-family: var(--font-display);
+      font-size: 1.8rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 8px;
+    }
+
+    .empty-desc { color: var(--text-secondary); font-size: 14px; }
+
+    .file-input-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      padding: 80px 40px;
+    }
+
+    .file-input-btn {
+      padding: 16px 32px;
+      background: var(--accent);
+      color: var(--text-primary);
+      border: none;
+      border-radius: 12px;
+      font-size: 16px;
+      font-family: var(--font-body);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .file-input-btn:hover { transform: scale(1.05); background: #b45309; }
+
+    .file-input-desc { color: var(--text-muted); font-size: 14px; }
+
+    #fileInput { display: none; }
+
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(12, 10, 9, 0.9);
+      backdrop-filter: blur(20px);
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 40px;
+      opacity: 0;
+      visibility: hidden;
+      transition: all 0.3s;
+    }
+
+    .modal-overlay.active { opacity: 1; visibility: visible; }
+
+    .modal {
+      background: var(--bg-card);
+      border-radius: 24px;
+      max-width: 800px;
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      transform: scale(0.95) translateY(20px);
+      transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .modal-overlay.active .modal { transform: scale(1) translateY(0); }
+
+    .modal-header {
+      position: relative;
+      height: 300px;
+      overflow: hidden;
+      border-radius: 24px 24px 0 0;
+    }
+
+    .modal-cover { width: 100%; height: 100%; object-fit: cover; }
+
+    .modal-cover-gradient {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to top, var(--bg-card) 0%, transparent 60%);
+    }
+
+    .modal-close {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-primary);
+      font-size: 20px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s;
+    }
+
+    .modal-close:hover { background: rgba(0, 0, 0, 0.8); transform: scale(1.05); }
+
+    .modal-body { padding: 32px; margin-top: -60px; position: relative; }
+
+    .modal-title {
+      font-family: var(--font-display);
+      font-size: 2rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-bottom: 8px;
+      line-height: 1.2;
+    }
+
+    .modal-author { font-size: 1rem; color: var(--accent); margin-bottom: 24px; }
+
+    .modal-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .modal-item { background: var(--bg-elevated); padding: 16px; border-radius: 12px; }
+
+    .modal-item-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .modal-item-value { font-size: 14px; color: var(--text-primary); }
+
+    .modal-section { border-top: 1px solid var(--border); padding-top: 24px; }
+
+    .modal-section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+    }
+
+    .modal-desc { font-size: 14px; line-height: 1.7; color: var(--text-secondary); }
+
+    .modal-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    .tag {
+      padding: 4px 10px;
+      background: var(--bg-elevated);
+      border-radius: 100px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      max-width: 200px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .batch-progress {
+      margin-bottom: 32px;
+      text-align: center;
+    }
+
+    .batch-progress-text {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .batch-progress-bar-wrap {
+      max-width: 400px;
+      margin: 0 auto;
+      height: 4px;
+      background: var(--bg-elevated);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .batch-progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+      border-radius: 2px;
+      width: 0%;
+      transition: width 0.3s ease;
+      background-image: linear-gradient(
+        45deg,
+        rgba(255,255,255,0.15) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255,255,255,0.15) 50%,
+        rgba(255,255,255,0.15) 75%,
+        transparent 75%,
+        transparent
+      );
+      background-size: 30px 30px;
+      animation: progress-stripe 1s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes progress-stripe {
+      0% { background-position: 0 0; }
+      100% { background-position: 30px 0; }
+    }
+
+    .modal-uploader-info {
+      display: flex;
+      gap: 16px;
+      margin-top: 16px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .pagination {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin-top: 64px;
+      padding-top: 32px;
+      border-top: 1px solid var(--border);
+    }
+
+    .page-btn {
+      padding: 10px 20px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-family: var(--font-body);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .page-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+    .page-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+    .page-info { font-size: 13px; color: var(--text-muted); padding: 0 16px; }
+
+    .loading-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 60vh;
+      gap: 24px;
+    }
+
+    .loading-spinner {
+      width: 48px;
+      height: 48px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+
+    .loading-text { font-size: 14px; color: var(--text-muted); letter-spacing: 0.05em; }
+
+    .progress-container {
+      width: 100%;
+      max-width: 300px;
+      margin: 20px auto;
+    }
+
+    .progress-bar-bg {
+      width: 100%;
+      height: 4px;
+      background: var(--bg-elevated);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+      border-radius: 2px;
+      width: 0%;
+      transition: width 0.3s ease;
+      background-image: linear-gradient(
+        45deg,
+        rgba(255,255,255,0.15) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255,255,255,0.15) 50%,
+        rgba(255,255,255,0.15) 75%,
+        transparent 75%,
+        transparent
+      );
+      background-size: 30px 30px;
+      animation: progress-stripe 1s linear infinite;
+    }
+
+    @keyframes progress-stripe {
+      0% { background-position: 0 0; }
+      100% { background-position: 30px 0; }
+    }
+
+    .progress-text { font-size: 12px; color: var(--text-muted); text-align: center; margin-top: 8px; }
+
+    ::-webkit-scrollbar { width: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--bg-elevated); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+    @media (max-width: 768px) {
+      header { padding: 12px 16px; flex-direction: column; gap: 12px; }
+      .header-right { flex-wrap: wrap; justify-content: center; gap: 8px; }
+      .search-container { width: 100%; order: 3; }
+      main { padding: 200px 16px 40px; }
+      .stats-bar { flex-direction: column; align-items: flex-start; gap: 12px; }
+      .book-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px; }
+      .modal-body { padding: 24px; }
+      .modal-grid { grid-template-columns: 1fr; }
+    }
+
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo">ECIC<span>·</span>Bookshelf</div>
+    <div class="header-right">
+      <div class="source-group">
+        <span class="source-label">Status:</span>
+        <button class="source-btn active" id="source-openlibrary">
+          <span class="status-dot online"></span>
+          Open Library
+        </button>
+      </div>
+      <button class="source-btn" id="resetBtn" onclick="resetCache()" style="color: var(--text-muted);">
+        ↻ Reset
+      </button>
+      <div class="subject-filter">
+        <select class="subject-select" id="subjectSelect" onchange="filterBySubject(this.value)">
+          <option value="">All Subjects</option>
+        </select>
+      </div>
+      <div class="search-container">
+        <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+        </svg>
+        <input type="text" class="search-input" id="searchInput" placeholder="Search...">
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="stats-bar" id="statsBar">
+      <div>
+        <span class="stats-count" id="statsCount">0</span>
+        <span class="stats-label">books</span>
+      </div>
+      <div class="global-progress" id="globalProgress" style="display:none;">
+        <div class="global-progress-bar-wrap">
+          <div class="global-progress-bar" id="globalProgressBar"></div>
+        </div>
+        <span class="global-progress-text" id="globalProgressText">0/0</span>
+      </div>
+    </div>
+    <div class="bg-cache-progress" id="bgCacheProgress" style="display:none;">
+      <div class="bg-cache-text" id="bgCacheText">Caching...</div>
+      <div class="bg-cache-bar-wrap">
+        <div class="bg-cache-bar" id="bgCacheBar"></div>
+      </div>
+    </div>
+    <div id="content">
+      <div class="loading-container">
+        <div class="loading-spinner"></div>
+        <div class="loading-text">Loading library...</div>
+      </div>
+    </div>
+  </main>
+
+  <input type="file" id="fileInput" accept=".xlsx,.xls" onchange="handleFileSelect(event)">
+
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal" id="modalContent"></div>
+  </div>
+
+  <script>
+
+    const CACHE_KEY = 'book_isbn_cache_v5';
+    const SOURCE_KEY = 'book_cover_source';
+    let allBooks = [];
+    let filteredBooks = [];
+    let page = 1;
+    let globalLoadedCount = 0;
+    let allSubjects = [];
+    const pageSize = 24;
+    const COVER_SOURCES = {
+      openlibrary: {
+        name: 'Open Library',
+        getCoverUrl: (isbn) => `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg`
+      }
+    };
+
+    let currentSource = COVER_SOURCES[localStorage.getItem(SOURCE_KEY)] ? localStorage.getItem(SOURCE_KEY) : 'openlibrary';
+    let isLoadingPage = false;
+
+    function showFileInput() {
+      document.getElementById('content').innerHTML = `
+        <div class="file-input-wrapper">
+          <div class="empty-icon">📚</div>
+          <div class="empty-title">Failed to Load</div>
+          <div class="empty-desc">Please select an Excel file</div>
+          <button class="file-input-btn" onclick="document.getElementById('fileInput').click()">Select File</button>
+          <div class="file-input-desc">Supports .xlsx format</div>
+        </div>
+      `;
+    }
+
+    function showLoading() {
+      document.getElementById('content').innerHTML = `
+        <div class="loading-container">
+          <div class="loading-spinner"></div>
+          <div class="loading-text">Loading library...</div>
+        </div>
+      `;
+    }
+
+    function loadBooks() {
+      showLoading();
+      fetchBooksFromUrl();
+    }
+
+    async function fetchBooksFromUrl() {
+      try {
+        const resp = await fetch('https://roxy.v6ip.cn/api/export?format=xlsx');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const arrayBuffer = await resp.arrayBuffer();
+        parseExcel(arrayBuffer);
+      } catch (e) {
+        console.error('Fetch error:', e);
+        showFileInput();
+      }
+    }
+
+    function handleFileSelect(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      showLoading();
+      const reader = new FileReader();
+      reader.onload = (e) => parseExcel(e.target.result);
+      reader.onerror = () => showFileInput();
+      reader.readAsArrayBuffer(file);
+    }
+
+    function parseExcel(arrayBuffer) {
+      try {
+        const data = XLSX.read(arrayBuffer, { type: 'array' });
+        const sheet = data.Sheets[data.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet);
+
+        allBooks = rows.map(row => ({
+          code: String(row['code'] || row['isbn'] || row['ISBN'] || row['书号'] || ''),
+          user_id: String(row['user_id'] || row['user'] || row['上传者'] || row['用户名'] || ''),
+          timestamp: String(row['timestamp'] || row['time'] || row['上传时间'] || '')
+        })).filter(b => b.code && b.code.length > 5);
+
+        initLibrary();
+      } catch (e) {
+        console.error('Parse error:', e);
+        showFileInput();
+      }
+    }
+
+    function initLibrary() {
+      filteredBooks = allBooks;
+      renderStats();
+      const cache = getCache();
+
+      // First, apply cached data to all books and render immediately
+      allBooks.forEach(book => {
+        if (cache[book.code]) {
+          book.title = cache[book.code].title || book.code;
+          book.author = cache[book.code].author || 'Unknown';
+          book.coverUrl = cache[book.code].coverUrl || null;
+          book.subjects = cache[book.code].subjects || [];
+        } else {
+          book.title = book.code;
+          book.author = 'Unknown';
+          book.coverUrl = null;
+          book.subjects = [];
+        }
+      });
+      renderBooks();
+
+      // Don't extract subjects here with stale cache - wait until preload completes
+      // Then preload remaining books in background
+      preloadRemainingInBackground();
+    }
+
+    async function preloadRemainingInBackground() {
+      const cache = getCache();
+      const batchSize = 50;
+      const uncachedBooks = allBooks.filter(b => !cache[b.code] || !cache[b.code].title);
+
+      // Even if all books are cached, we still need to extract subjects
+      if (uncachedBooks.length === 0) {
+        extractAllSubjects(cache);
+        fetchSubjectsFromWorks(cache);
+        return;
+      }
+
+      const progressEl = document.getElementById('bgCacheProgress');
+      const barEl = document.getElementById('bgCacheBar');
+      const textEl = document.getElementById('bgCacheText');
+
+      const updateProgress = (current, total, text) => {
+        if (progressEl) progressEl.style.display = 'flex';
+        if (barEl) barEl.style.width = (current / total * 100) + '%';
+        if (textEl) textEl.textContent = text;
+      };
+
+      updateProgress(0, uncachedBooks.length, `Caching... 0/${uncachedBooks.length}`);
+
+      for (let i = 0; i < uncachedBooks.length; i += batchSize) {
+        const batch = uncachedBooks.slice(i, i + batchSize);
+        const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
+        const batchEnd = Math.min(i + batchSize, uncachedBooks.length);
+
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 12000);
+          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
+          clearTimeout(timeoutId);
+
+          if (resp.ok) {
+            const data = await resp.json();
+            batch.forEach(book => {
+              const apiBook = data[`ISBN:${book.code}`];
+              if (apiBook) {
+                const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
+                cache[book.code] = {
+                  title: apiBook.title || book.code,
+                  author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
+                  coverUrl: (apiBook.cover && apiBook.cover.large) || null,
+                  subjects: subjects,
+                  workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
+                };
+              } else {
+                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
+              }
+            });
+            saveCache(cache);
+          } else {
+            batch.forEach(book => {
+              if (!cache[book.code] || !cache[book.code].title) {
+                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [] };
+              }
+            });
+            saveCache(cache);
+          }
+        } catch (e) {
+          // Mark as unknown on error
+          batch.forEach(book => {
+            if (!cache[book.code] || !cache[book.code].title) {
+              cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [] };
+            }
+          });
+          saveCache(cache);
+        }
+
+        updateProgress(batchEnd, uncachedBooks.length, `Caching... ${batchEnd}/${uncachedBooks.length}`);
+        refreshCurrentPageBooks();
+        extractAllSubjects(getCache());
+      }
+
+      updateProgress(uncachedBooks.length, uncachedBooks.length, 'Done');
+      // Refresh all pages with final cached data
+      const finalCache = getCache();
+      allBooks.forEach(book => {
+        const cached = finalCache[book.code];
+        if (cached) {
+          book.title = cached.title || book.code;
+          book.author = cached.author || 'Unknown';
+          book.coverUrl = cached.coverUrl || null;
+          book.subjects = cached.subjects || [];
+        }
+      });
+      // Extract all subjects
+      extractAllSubjects(finalCache);
+      renderBooks();
+      setTimeout(() => {
+        const container = document.getElementById('bgCacheProgress');
+        if (container) container.style.display = 'none';
+      }, 2000);
+
+      // Second pass: fetch subjects from works API for books that have workKey but no subjects
+      fetchSubjectsFromWorks(finalCache);
+    }
+
+    async function fetchSubjectsFromWorks(cache) {
+      const booksNeedingSubjects = allBooks.filter(b => {
+        const c = cache[b.code];
+        return c && c.workKey && (!c.subjects || c.subjects.length === 0);
+      });
+
+      if (booksNeedingSubjects.length === 0) return;
+
+      console.log('Fetching subjects from works API for', booksNeedingSubjects.length, 'books');
+
+      const batchSize = 20;
+      for (let i = 0; i < booksNeedingSubjects.length; i += batchSize) {
+        const batch = booksNeedingSubjects.slice(i, i + batchSize);
+        const promises = batch.map(book => {
+          const c = cache[book.code];
+          if (!c || !c.workKey) return Promise.resolve();
+          return fetch(`https://openlibrary.org${c.workKey}.json`)
+            .then(r => r.json())
+            .then(work => {
+              if (work.subjects && work.subjects.length > 0) {
+                const subjects = work.subjects.slice(0, 10);
+                cache[book.code].subjects = subjects;
+                book.subjects = subjects;
+              }
+            })
+            .catch(() => {});
+        });
+        await Promise.all(promises);
+        saveCache(cache);
+        extractAllSubjects(cache);
+      }
+    }
+
+    async function retryBatch(batch) {
+      const cache = getCache();
+      const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (resp.ok) {
+          const data = await resp.json();
+          batch.forEach(book => {
+            const apiBook = data[`ISBN:${book.code}`];
+            if (apiBook) {
+              const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
+              cache[book.code] = {
+                title: apiBook.title || book.code,
+                author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
+                coverUrl: (apiBook.cover && apiBook.cover.large) || null,
+                subjects: subjects,
+                workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
+              };
+            }
+          });
+          saveCache(cache);
+          refreshCurrentPageBooks();
+        }
+      } catch {}
+    }
+
+    function refreshCurrentPageBooks() {
+      const cache = getCache();
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      const pageBooks = filteredBooks.slice(start, end);
+
+      pageBooks.forEach((book, i) => {
+        if (cache[book.code]) {
+          book.title = cache[book.code].title || book.code;
+          book.author = cache[book.code].author || 'Unknown';
+          book.coverUrl = cache[book.code].coverUrl || null;
+          book.subjects = cache[book.code].subjects || [];
+        }
+      });
+
+      const cards = document.querySelectorAll('.book-card');
+      pageBooks.forEach((book, i) => {
+        if (cards[i]) {
+          const titleEl = cards[i].querySelector('.book-title');
+          const authorEl = cards[i].querySelector('.book-author');
+          const imgEl = cards[i].querySelector('.book-cover');
+          if (titleEl) titleEl.textContent = book.title || book.code;
+          if (authorEl) authorEl.textContent = book.author || 'Unknown';
+          if (imgEl && book.coverUrl) imgEl.src = book.coverUrl;
+        }
+      });
+    }
+
+    async function preloadAllBooks(callback) {
+      const cache = getCache();
+      const batchSize = 50;
+      const uncachedBooks = allBooks.filter(b => !cache[b.code] || !cache[b.code].title);
+
+      const updateGlobalProgress = (loaded, total) => {
+        const gBar = document.getElementById('globalProgressBar');
+        const gText = document.getElementById('globalProgressText');
+        const gContainer = document.getElementById('globalProgress');
+        if (gBar) gBar.style.width = (loaded / total * 100) + '%';
+        if (gText) gText.textContent = `${loaded}/${total}`;
+        if (gContainer) gContainer.style.display = 'none';
+      };
+
+      const updateProgress = (current, total, text) => {
+        const bBar = document.getElementById('batchProgressBar');
+        const bText = document.getElementById('batchProgressText');
+        if (bBar) bBar.style.width = (current / total * 100) + '%';
+        if (bText) bText.textContent = text;
+      };
+
+      const cachedCount = allBooks.filter(b => cache[b.code] && cache[b.code].title).length;
+      globalLoadedCount = cachedCount;
+      updateGlobalProgress(cachedCount, allBooks.length);
+
+      if (uncachedBooks.length === 0) {
+        updateGlobalProgress(allBooks.length, allBooks.length);
+        if (callback) callback();
+        return;
+      }
+
+      // Show skeleton while loading
+      showLoadingInList();
+      updateProgress(0, uncachedBooks.length, `Loading 0/${uncachedBooks.length}...`);
+
+      // Fetch in batches
+      for (let i = 0; i < uncachedBooks.length; i += batchSize) {
+        const batch = uncachedBooks.slice(i, i + batchSize);
+        const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
+        const batchStart = i;
+        const batchEnd = Math.min(i + batchSize, uncachedBooks.length);
+
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 12000);
+          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
+          clearTimeout(timeoutId);
+
+          if (resp.ok) {
+            const data = await resp.json();
+            batch.forEach(book => {
+              const apiBook = data[`ISBN:${book.code}`];
+              if (apiBook) {
+                const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
+                cache[book.code] = {
+                  title: apiBook.title || book.code,
+                  author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
+                  coverUrl: (apiBook.cover && apiBook.cover.large) || null,
+                  subjects: subjects,
+                  workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
+                };
+              } else {
+                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
+              }
+            });
+            saveCache(cache);
+          } else {
+            batch.forEach(book => {
+              if (!cache[book.code] || !cache[book.code].title) {
+                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
+              }
+            });
+            saveCache(cache);
+          }
+        } catch (e) {
+          // fetch failed - still mark as processed
+          batch.forEach(book => {
+            if (!cache[book.code] || !cache[book.code].title) {
+              cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
+            }
+          });
+          saveCache(cache);
+        }
+
+        globalLoadedCount += batch.length;
+        updateGlobalProgress(globalLoadedCount, allBooks.length);
+        updateProgress(batchEnd, uncachedBooks.length, `Loaded ${batchEnd}/${uncachedBooks.length}...`);
+      }
+
+      updateProgress(uncachedBooks.length, uncachedBooks.length, 'Complete');
+      updateGlobalProgress(allBooks.length, allBooks.length);
+      if (callback) callback();
+    }
+
+    function renderStats() {
+      document.getElementById('statsCount').textContent = filteredBooks.length;
+    }
+
+    function showLoadingInList() {
+      document.getElementById('content').innerHTML = `
+        <div class="batch-progress" id="batchProgressContainer">
+          <div class="batch-progress-text" id="batchProgressText">Fetching book details...</div>
+          <div class="batch-progress-bar-wrap">
+            <div class="batch-progress-bar" id="batchProgressBar"></div>
+          </div>
+        </div>
+        <div class="book-grid">
+          ${Array(12).fill().map(() => `
+            <div class="book-card" style="animation-delay: 0s">
+              <div class="book-cover-wrap" style="background: linear-gradient(135deg, #292524 0%, #1c1917 100%);">
+                <div class="book-cover-placeholder" style="display:flex;">📖</div>
+              </div>
+              <div class="book-info">
+                <div class="book-title" style="height: 20px; background: var(--bg-elevated); border-radius: 4px;"></div>
+                <div class="book-author" style="height: 14px; width: 80px; background: var(--bg-elevated); border-radius: 4px; margin-top: 8px;"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    async function batchFetchPageBooks(callback) {
+      const start = (page - 1) * pageSize;
+      const slice = filteredBooks.slice(start, start + pageSize);
+      const cache = getCache();
+      const missing = [];
+      const toFetch = [];
+
+      const updateProgress = (current, total, text) => {
+        const bar = document.getElementById('batchProgressBar');
+        const textEl = document.getElementById('batchProgressText');
+        if (bar) bar.style.width = (current / total * 100) + '%';
+        if (textEl) textEl.textContent = text;
+      };
+
+      const updateGlobalProgress = (loaded) => {
+        const gBar = document.getElementById('globalProgressBar');
+        const gText = document.getElementById('globalProgressText');
+        const gContainer = document.getElementById('globalProgress');
+        if (gBar) gBar.style.width = (loaded / allBooks.length * 100) + '%';
+        if (gText) gText.textContent = `${loaded}/${allBooks.length} loaded`;
+        if (gContainer) gContainer.style.display = 'flex';
+      };
+
+      const totalBooks = slice.length;
+      const cachedCount = slice.filter(b => cache[b.code] && cache[b.code].title).length;
+      updateProgress(cachedCount, totalBooks, `Loading... ${cachedCount}/${totalBooks}`);
+      updateGlobalProgress(globalLoadedCount);
+
+      slice.forEach(book => {
+        if (cache[book.code] && cache[book.code].title) {
+          book.title = cache[book.code].title;
+          book.author = cache[book.code].author;
+          book.coverUrl = cache[book.code].coverUrl;
+          book.subjects = cache[book.code].subjects || [];
+        } else {
+          missing.push(book);
+          toFetch.push(book.code);
+        }
+      });
+
+      // Set fallback immediately - will be overwritten if API responds
+      missing.forEach(book => {
+        book.title = book.code;
+        book.author = 'Unknown';
+        book.coverUrl = null;
+        book.subjects = [];
+      });
+
+      // Force callback after 12s max regardless of fetch state
+      const forceTimeout = setTimeout(() => {
+        if (callback) callback();
+      }, 12000);
+
+      if (missing.length > 0) {
+        updateProgress(cachedCount, totalBooks, `Fetching ${missing.length} books...`);
+        try {
+          const bibkeys = toFetch.map(isbn => `ISBN:${isbn}`).join(',');
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 8000);
+          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          const data = await resp.json();
+
+          let fetchedCount = 0;
+          missing.forEach(book => {
+            const apiBook = data[`ISBN:${book.code}`];
+            if (apiBook) {
+              const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
+              book.title = apiBook.title || book.code;
+              book.author = (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown';
+              book.coverUrl = (apiBook.cover && apiBook.cover.large) || null;
+              book.subjects = subjects;
+              cache[book.code] = {
+                title: book.title,
+                author: book.author,
+                coverUrl: book.coverUrl,
+                subjects: subjects,
+                workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
+              };
+              fetchedCount++;
+              globalLoadedCount++;
+              updateProgress(cachedCount + fetchedCount, totalBooks, `Loaded ${cachedCount + fetchedCount}/${totalBooks}`);
+              updateGlobalProgress(globalLoadedCount);
+            }
+          });
+          saveCache(cache);
+        } catch (e) {
+          updateProgress(totalBooks, totalBooks, 'Offline mode - using cached/fallback data');
+        }
+      } else {
+        updateProgress(totalBooks, totalBooks, 'All from cache');
+      }
+
+      clearTimeout(forceTimeout);
+      if (callback) callback();
+    }
+
+    function filterBooks(search) {
+      const q = search.toLowerCase().trim();
+      const subjectFilter = document.getElementById('subjectSelect')?.value || '';
+      filteredBooks = allBooks.filter(b => {
+        if (!q && !subjectFilter) return true;
+        const matchSearch = !q || (
+          (b.title || '').toLowerCase().includes(q) ||
+          (b.author || '').toLowerCase().includes(q) ||
+          b.code.toLowerCase().includes(q) ||
+          (b.user_id || '').toLowerCase().includes(q)
+        );
+        const matchSubject = !subjectFilter || (b.subjects && b.subjects.includes(subjectFilter));
+        return matchSearch && matchSubject;
+      });
+      page = 1;
+      renderBooks();
+    }
+
+    function extractAllSubjects(cache) {
+      console.log('extractAllSubjects: cache size =', Object.keys(cache).length, 'allBooks size =', allBooks.length);
+      const subjectCount = {};
+      let booksWithSubjects = 0;
+      let booksChecked = 0;
+      allBooks.forEach(book => {
+        booksChecked++;
+        const cached = cache[book.code];
+        if (cached && cached.subjects && cached.subjects.length > 0) {
+          booksWithSubjects++;
+          cached.subjects.forEach(s => {
+            subjectCount[s] = (subjectCount[s] || 0) + 1;
+          });
+        }
+      });
+      console.log('extractAllSubjects: checked', booksChecked, 'books,', booksWithSubjects, 'have subjects. subjectCount size =', Object.keys(subjectCount).length);
+      // Sort by count and take top 50
+      allSubjects = Object.entries(subjectCount)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 50)
+        .map(([s]) => s);
+      console.log('extractAllSubjects: allSubjects =', allSubjects.length);
+      populateSubjectDropdown();
+    }
+
+    function populateSubjectDropdown() {
+      console.log('populateSubjectDropdown called, allSubjects length:', allSubjects.length);
+      const select = document.getElementById('subjectSelect');
+      console.log('select element:', !!select);
+      if (!select) return;
+      select.innerHTML = '<option value="">All Subjects</option>';
+      allSubjects.forEach(subject => {
+        const opt = document.createElement('option');
+        opt.value = subject;
+        opt.textContent = subject;
+        select.appendChild(opt);
+      });
+      console.log('Dropdown now has', select.options.length, 'options');
+    }
+
+    function filterBySubject(subject) {
+      filterBooks(document.getElementById('searchInput')?.value || '');
+    }
+
+    function changeSource(source) {
+      currentSource = source;
+      localStorage.setItem(SOURCE_KEY, source);
+      updateSourceUI();
+      renderBooks();
+    }
+
+    function updateSourceUI() {
+      for (const key of Object.keys(COVER_SOURCES)) {
+        const btn = document.getElementById('source-' + key);
+        if (btn) btn.classList.toggle('active', key === currentSource);
+      }
+    }
+
+    async function checkOpenLibraryStatus() {
+      const dot = document.querySelector('.status-dot');
+      if (!dot) return;
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const resp = await fetch('https://openlibrary.org/api/books?bibkeys=ISBN:0451526538&format=json&jscmd=data', { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (resp.ok) {
+          dot.classList.add('online');
+          dot.classList.remove('offline');
+        } else {
+          dot.classList.remove('online');
+          dot.classList.add('offline');
+        }
+      } catch {
+        dot.classList.remove('online');
+        dot.classList.add('offline');
+      }
+    }
+
+    function renderBooks() {
+      const content = document.getElementById('content');
+      const totalPages = Math.ceil(filteredBooks.length / pageSize);
+
+      if (!filteredBooks.length) {
+        content.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-icon">📚</div>
+            <div class="empty-title">No Books Found</div>
+            <div class="empty-desc">Try adjusting your search</div>
+          </div>
+        `;
+        return;
+      }
+
+      const start = (page - 1) * pageSize;
+      const slice = filteredBooks.slice(start, start + pageSize);
+      const coverUrl = COVER_SOURCES[currentSource].getCoverUrl;
+
+      content.innerHTML = `
+        <div class="book-grid">
+          ${slice.map((book, i) => `
+            <div class="book-card" onclick="openDetail(${start + i})" style="animation-delay: ${i * 0.05}s">
+              <div class="book-cover-wrap">
+                <img class="book-cover" src="${book.coverUrl || coverUrl(book.code)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+                <div class="book-cover-placeholder" style="display:none;">📖</div>
+                <div class="book-spine"></div>
+              </div>
+              <div class="book-info">
+                <div class="book-title">${book.title || book.code}</div>
+                <div class="book-author">${book.author || 'Unknown'}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        ${totalPages > 1 ? `
+          <div class="pagination">
+            <button class="page-btn" onclick="changePage(-1)" ${page === 1 ? 'disabled' : ''}>Prev</button>
+            <span class="page-info">${page} / ${totalPages}</span>
+            <button class="page-btn" onclick="changePage(1)" ${page === totalPages ? 'disabled' : ''}>Next</button>
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function changePage(delta) {
+      const totalPages = Math.ceil(filteredBooks.length / pageSize);
+      const newPage = page + delta;
+      if (newPage >= 1 && newPage <= totalPages) {
+        page = newPage;
+        renderBooks();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+
+    async function openDetail(idx) {
+      const book = filteredBooks[idx];
+      const coverUrl = book.coverUrl || COVER_SOURCES[currentSource].getCoverUrl(book.code);
+      const modalContent = document.getElementById('modalContent');
+      document.getElementById('modalOverlay').classList.add('active');
+      document.body.style.overflow = 'hidden';
+
+      const cache = getCache();
+      const cached = cache[book.code] || {};
+
+      const title = book.title || book.code;
+      const author = book.author || 'Unknown';
+
+      modalContent.innerHTML = `
+        <div class="modal-header">
+          <img class="modal-cover" src="${coverUrl}" alt="" onerror="this.style.display='none'">
+          <div class="modal-cover-gradient"></div>
+          <button class="modal-close" onclick="closeModal()">×</button>
+        </div>
+        <div class="modal-body">
+          <h2 class="modal-title" id="modalTitle">${title}</h2>
+          <p class="modal-author" id="modalAuthor">${author}</p>
+          <div class="progress-container" id="progressContainer">
+            <div class="progress-bar-bg">
+              <div class="progress-bar" id="fetchProgress"></div>
+            </div>
+            <div class="progress-text">Fetching full details...</div>
+          </div>
+          <div id="detailContent" style="display:none;">
+            <div class="modal-grid" id="modalGrid1">
+              <div class="modal-item">
+                <div class="modal-item-label">Publisher</div>
+                <div class="modal-item-value" id="mPublisher">-</div>
+              </div>
+              <div class="modal-item">
+                <div class="modal-item-label">Publish Date</div>
+                <div class="modal-item-value" id="mPublishDate">-</div>
+              </div>
+              <div class="modal-item">
+                <div class="modal-item-label">Pages</div>
+                <div class="modal-item-value" id="mPages">-</div>
+              </div>
+              <div class="modal-item">
+                <div class="modal-item-label">ISBN-13</div>
+                <div class="modal-item-value" id="mIsbn13">-</div>
+              </div>
+              <div class="modal-item">
+                <div class="modal-item-label">ISBN-10</div>
+                <div class="modal-item-value" id="mIsbn10">-</div>
+              </div>
+              <div class="modal-item">
+                <div class="modal-item-label">Classification</div>
+                <div class="modal-item-value" id="mClass">-</div>
+              </div>
+            </div>
+            <div class="modal-section" id="mSubjectsSection" style="display:none;">
+              <div class="modal-section-title">Subjects</div>
+              <div id="mSubjects" class="modal-tags"></div>
+            </div>
+            <div class="modal-section" id="mDescSection" style="display:none;">
+              <div class="modal-section-title">Description</div>
+              <p class="modal-desc" id="mDesc"></p>
+            </div>
+          </div>
+          <div class="modal-section">
+            <div class="modal-section-title">Record Info</div>
+            <div class="modal-uploader-info"><span>ISBN: ${book.code}</span></div>
+            ${book.user_id ? `<div class="modal-uploader-info"><span>Uploader: ${book.user_id}</span></div>` : ''}
+            ${book.timestamp ? `<div class="modal-uploader-info"><span>Added: ${book.timestamp}</span></div>` : ''}
+          </div>
+        </div>
+      `;
+
+      const fillDetails = (data) => {
+        document.getElementById('modalTitle').textContent = data.title || title;
+        document.getElementById('modalAuthor').textContent = data.author || author;
+        document.getElementById('mPublisher').textContent = data.publisher || '-';
+        document.getElementById('mPublishDate').textContent = data.publish_date || '-';
+        document.getElementById('mPages').textContent = data.pages || '-';
+        document.getElementById('mIsbn13').textContent = data.isbn13 || '-';
+        document.getElementById('mIsbn10').textContent = data.isbn10 || '-';
+        document.getElementById('mClass').textContent = data.classification || '-';
+
+        if (data.subjects && data.subjects.length) {
+          document.getElementById('mSubjects').innerHTML = data.subjects.map(s =>
+            `<span class="tag">${s}</span>`).join('');
+          document.getElementById('mSubjectsSection').style.display = 'block';
+        }
+
+        if (data.description) {
+          document.getElementById('mDesc').textContent = data.description;
+          document.getElementById('mDescSection').style.display = 'block';
+        }
+
+        document.getElementById('detailContent').style.display = 'block';
+      };
+
+      if (cached.title && cached.publisher) {
+        fillDetails(cached);
+        document.getElementById('progressContainer').style.display = 'none';
+      } else {
+        let progress = 0;
+        const progressBar = document.getElementById('fetchProgress');
+        const progressInterval = setInterval(() => {
+          progress = Math.min(progress + Math.random() * 10, 85);
+          if (progressBar) progressBar.style.width = progress + '%';
+        }, 150);
+
+        try {
+          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${book.code}&format=json&jscmd=details`);
+          const data = await resp.json();
+          const apiBook = data[`ISBN:${book.code}`];
+          const details = apiBook?.details || {};
+
+          // First, get basic description from details
+          let description = '';
+          if (details.notes) {
+            description = typeof details.notes === 'string' ? details.notes : details.notes?.value || '';
+          } else if (details.description) {
+            description = typeof details.description === 'string' ? details.description : details.description?.value || '';
+          }
+
+          const fullData = {
+            title: details.title || title,
+            author: (details.authors || []).map(a => a.name).join(', ') || author,
+            publisher: (details.publishers || []).join(', '),
+            publish_date: details.publish_date || '',
+            pages: details.number_of_pages || '',
+            isbn13: (details.isbn_13 || []).join(', '),
+            isbn10: (details.isbn_10 || []).join(', '),
+            classification: (details.classifications?.lc_classifications || []).join(', '),
+            subjects: (details.subjects || []).slice(0, 10).map(s => s.name || s),
+            description: description
+          };
+
+          // Try to get full description from works API
+          const workKey = details.works?.[0]?.key || details.key?.replace('/books/', '/works/');
+          if (workKey) {
+            try {
+              const workResp = await fetch(`https://openlibrary.org${workKey}.json`);
+              if (workResp.ok) {
+                const workData = await workResp.json();
+                if (workData.description) {
+                  fullData.description = typeof workData.description === 'string'
+                    ? workData.description
+                    : workData.description.value || '';
+                }
+                if (workData.subjects && !fullData.subjects.length) {
+                  fullData.subjects = workData.subjects.slice(0, 10);
+                }
+              }
+            } catch {}
+          }
+
+          cache[book.code] = fullData;
+          saveCache(cache);
+          fillDetails(fullData);
+        } catch {}
+
+        clearInterval(progressInterval);
+        if (progressBar) progressBar.style.width = '100%';
+        setTimeout(() => {
+          document.getElementById('progressContainer').style.display = 'none';
+          if (document.getElementById('detailContent').style.display === 'none') {
+            fillDetails({ title, author });
+          }
+        }, 300);
+      }
+    }
+
+    function closeModal() {
+      document.getElementById('modalOverlay').classList.remove('active');
+      document.body.style.overflow = '';
+    }
+
+    function getCache() {
+      try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); }
+      catch { return {}; }
+    }
+
+    function saveCache(cache) {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    }
+
+    function resetCache() {
+      localStorage.removeItem(CACHE_KEY);
+      globalLoadedCount = 0;
+      // Reset book data
+      allBooks.forEach(book => {
+        book.title = book.code;
+        book.author = 'Unknown';
+        book.coverUrl = null;
+      });
+      // Restart preload
+      initLibrary();
+    }
+
+    document.getElementById('searchInput').addEventListener('input', (e) => filterBooks(e.target.value));
+    document.getElementById('modalOverlay').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeModal();
+    });
+
+    updateSourceUI();
+    checkOpenLibraryStatus();
+    setInterval(checkOpenLibraryStatus, 30000);
+    loadBooks();
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+  </script>
+</body>
+</html>

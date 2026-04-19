@@ -1,0 +1,18 @@
+{
+  "name": "ECIC Bookshelf",
+  "short_name": "Bookshelf",
+  "description": "Personal book library viewer",
+  "start_url": "./book_viewer.html",
+  "display": "standalone",
+  "background_color": "#0c0a09",
+  "theme_color": "#d97706",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='96' fill='%230c0a09'/><rect x='96' y='128' width='280' height='320' rx='16' fill='%23292524'/><rect x='112' y='144' width='248' height='288' rx='12' fill='%231c1917'/><rect x='128' y='160' width='216' height='256' rx='8' fill='%23d97706' opacity='0.3'/><rect x='128' y='160' width='24' height='256' fill='%23d97706' opacity='0.6'/><text x='256' y='300' font-family='Georgia' font-size='120' font-weight='bold' fill='%23fafaf9' text-anchor='middle'>B</text></svg>",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
