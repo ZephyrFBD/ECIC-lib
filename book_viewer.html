@@ -125,6 +125,8 @@
     .status-dot.online { background: var(--green); box-shadow: 0 0 4px var(--green); }
     .status-dot.offline { background: var(--red); box-shadow: 0 0 4px var(--red); }
 
+    #exportBtn:disabled { cursor: not-allowed; }
+
     .search-container { position: relative; width: 260px; }
 
     .search-input {
@@ -675,11 +677,6 @@
       animation: progress-stripe 1s linear infinite;
     }
 
-    @keyframes progress-stripe {
-      0% { background-position: 0 0; }
-      100% { background-position: 30px 0; }
-    }
-
     .progress-text { font-size: 12px; color: var(--text-muted); text-align: center; margin-top: 8px; }
 
     ::-webkit-scrollbar { width: 8px; }
@@ -711,8 +708,16 @@
           Open Library
         </button>
       </div>
+      <div class="source-group">
+        <span class="source-label">Data:</span>
+        <button class="source-btn active" id="src-server" onclick="useServerSource()">Server</button>
+        <button class="source-btn" id="src-local" onclick="useLocalSource()">Local File</button>
+      </div>
       <button class="source-btn" id="resetBtn" onclick="resetCache()" style="color: var(--text-muted);">
         ↻ Reset
+      </button>
+      <button class="source-btn" id="exportBtn" onclick="exportToExcel()" style="display: none;" disabled>
+        ↓ Export
       </button>
       <div class="subject-filter">
         <select class="subject-select" id="subjectSelect" onchange="filterBySubject(this.value)">
@@ -733,6 +738,8 @@
       <div>
         <span class="stats-count" id="statsCount">0</span>
         <span class="stats-label">books</span>
+        <span id="statsMissing" style="font-size: 12px; color: var(--text-muted); margin-left: 16px;"></span>
+        <span id="statsCovers" style="font-size: 12px; color: var(--text-muted); margin-left: 12px;"></span>
       </div>
       <div class="global-progress" id="globalProgress" style="display:none;">
         <div class="global-progress-bar-wrap">
@@ -745,6 +752,12 @@
       <div class="bg-cache-text" id="bgCacheText">Caching...</div>
       <div class="bg-cache-bar-wrap">
         <div class="bg-cache-bar" id="bgCacheBar"></div>
+      </div>
+    </div>
+    <div class="bg-cache-progress" id="imgCacheProgress" style="display:none;">
+      <div class="bg-cache-text" id="imgCacheText">Caching covers...</div>
+      <div class="bg-cache-bar-wrap">
+        <div class="bg-cache-bar" id="imgCacheBar" style="background: linear-gradient(90deg, #22c55e, #86efac);"></div>
       </div>
     </div>
     <div id="content">
@@ -763,11 +776,15 @@
 
   <script>
 
-    const CACHE_KEY = 'book_isbn_cache_v5';
+    const CACHE_KEY = 'book_isbn_cache_v6';
+    const IMAGE_CACHE_NAME = 'book_covers_v1';
+
+    // In-memory Set to track covers cached in IndexedDB (session-only, not persisted)
+    const idbCoverIndex = new Set();
     const SOURCE_KEY = 'book_cover_source';
+    const BOOKS_LIST_KEY = 'books_list_v1';
     let allBooks = [];
     let filteredBooks = [];
-    let page = 1;
     let globalLoadedCount = 0;
     let allSubjects = [];
     const pageSize = 24;
@@ -780,6 +797,14 @@
 
     let currentSource = COVER_SOURCES[localStorage.getItem(SOURCE_KEY)] ? localStorage.getItem(SOURCE_KEY) : 'openlibrary';
     let isLoadingPage = false;
+    let isAllDataLoaded = false;
+    let isPreloadingCovers = false;
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+      ));
+    }
 
     function showFileInput() {
       document.getElementById('content').innerHTML = `
@@ -798,6 +823,7 @@
         <div class="loading-container">
           <div class="loading-spinner"></div>
           <div class="loading-text">Loading library...</div>
+          <div id="loadingError" style="color: var(--text-muted); font-size: 12px; display: none;"></div>
         </div>
       `;
     }
@@ -809,20 +835,105 @@
 
     async function fetchBooksFromUrl() {
       try {
-        const resp = await fetch('https://roxy.v6ip.cn/api/export?format=xlsx');
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        const resp = await fetch('https://roxy.v6ip.cn/api/export?format=xlsx', { signal: controller.signal });
+        clearTimeout(timeoutId);
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const arrayBuffer = await resp.arrayBuffer();
+
+        if (arrayBuffer.byteLength === 0) {
+          throw new Error('Empty response');
+        }
+
         parseExcel(arrayBuffer);
       } catch (e) {
         console.error('Fetch error:', e);
+
+        // Check if we have cached data to offer
+        const cache = getCache();
+        const hasCachedBooks = Object.keys(cache).length > 0;
+        const hasBookList = loadBooksFromCache() || allBooks.length > 0;
+
+        if (hasBookList && hasCachedBooks) {
+          // Show choice to user
+          showLoadChoice(hasCachedBooks);
+        } else {
+          // No cache available, show file input directly
+          const errEl = document.getElementById('loadingError');
+          if (errEl) {
+            errEl.textContent = 'Network error - Please upload local Excel file';
+            errEl.style.display = 'block';
+          }
+          setTimeout(showFileInput, 2000);
+        }
+      }
+    }
+
+    function showLoadChoice(hasCachedBooks) {
+      document.getElementById('content').innerHTML = `
+        <div class="file-input-wrapper">
+          <div class="empty-icon">📚</div>
+          <div class="empty-title">Choose Data Source</div>
+          <div class="empty-desc" style="margin-bottom: 20px;">Network error. Would you like to:</div>
+          <button class="file-input-btn" onclick="document.getElementById('fileInput').click()">Upload Excel File</button>
+          ${hasCachedBooks ? '<button class="file-input-btn" onclick="loadFromCache()" style="background: var(--bg-card); margin-top: 8px;">Load from Cache</button>' : ''}
+        </div>
+      `;
+    }
+
+    function loadFromCache() {
+      loadBooksFromCache();
+      if (allBooks.length > 0) {
+        initLibraryFromCache();
+      } else {
         showFileInput();
+      }
+    }
+
+    function initLibraryFromCache() {
+      const cache = getCache();
+
+      filteredBooks = allBooks;
+      renderStats();
+
+      // Apply cached data to all books
+      allBooks.forEach(book => {
+        const cached = cache[book.code] || {};
+        book.title = cached.title || book.code;
+        book.author = cached.author || 'Unknown';
+        book.coverUrl = cached.coverUrl || null;
+        book.subjects = cached.subjects || [];
+      });
+
+      sortBooks();
+      renderBooks();
+      updateStatsDisplay();
+
+      extractAllSubjects(cache);
+
+      const exportBtn = document.getElementById('exportBtn');
+      if (exportBtn) {
+        exportBtn.style.display = 'flex';
+        exportBtn.disabled = false;
+        exportBtn.style.opacity = '1';
+      }
+
+      // Resume caching if needed
+      const uncachedBooks = allBooks.filter(b => needsBookFetch(cache, b.code));
+      if (uncachedBooks.length > 0) {
+        startParallelCaching();
+      } else {
+        preloadAllCovers();
       }
     }
 
     function handleFileSelect(event) {
       const file = event.target.files[0];
       if (!file) return;
+      setDataSourceUI('local');
       showLoading();
+      event.target.value = ''; // allow re-selecting the same file later
       const reader = new FileReader();
       reader.onload = (e) => parseExcel(e.target.result);
       reader.onerror = () => showFileInput();
@@ -841,11 +952,31 @@
           timestamp: String(row['timestamp'] || row['time'] || row['上传时间'] || '')
         })).filter(b => b.code && b.code.length > 5);
 
+        // Save book list to localStorage
+        try {
+          localStorage.setItem(BOOKS_LIST_KEY, JSON.stringify(allBooks));
+        } catch (e) {
+          console.error('Failed to save book list:', e);
+        }
+
         initLibrary();
       } catch (e) {
         console.error('Parse error:', e);
         showFileInput();
       }
+    }
+
+    function loadBooksFromCache() {
+      try {
+        const saved = localStorage.getItem(BOOKS_LIST_KEY);
+        if (saved) {
+          allBooks = JSON.parse(saved);
+          return true;
+        }
+      } catch (e) {
+        console.error('Failed to load book list from cache:', e);
+      }
+      return false;
     }
 
     function initLibrary() {
@@ -867,111 +998,176 @@
           book.subjects = [];
         }
       });
+      sortBooks();
       renderBooks();
 
-      // Don't extract subjects here with stale cache - wait until preload completes
-      // Then preload remaining books in background
-      preloadRemainingInBackground();
+      // Start both book caching and cover caching in parallel
+      startParallelCaching();
     }
 
-    async function preloadRemainingInBackground() {
-      const cache = getCache();
-      const batchSize = 50;
-      const uncachedBooks = allBooks.filter(b => !cache[b.code] || !cache[b.code].title);
+    // ===== Metadata fetch engine =====
+    // Per-book state lives in the cache:
+    //   - no entry / no title  -> needs fetching
+    //   - notFound: true       -> API confirmed no record (don't retry)
+    //   - fetchedAt             -> when the record was fetched
+    // Network failures are NEVER written to the cache, so they retry next session.
+    const sessionAttempted = new Set(); // codes tried this session (avoid hammering on failure)
+    const priorityCodes = [];           // visible books get fetched first
+    let fetchLoopRunning = false;
 
-      // Even if all books are cached, we still need to extract subjects
-      if (uncachedBooks.length === 0) {
-        extractAllSubjects(cache);
-        fetchSubjectsFromWorks(cache);
-        return;
+    function needsBookFetch(cache, code) {
+      const c = cache[code];
+      if (!c || !c.title) return true;
+      if (c.notFound) return false;
+      // Heal old poisoned entries (failures cached as title=ISBN/Unknown)
+      return c.title === code && c.author === 'Unknown';
+    }
+
+    function queuePriorityFetch(books) {
+      const cache = getCache();
+      books.forEach(b => {
+        if (needsBookFetch(cache, b.code) && !sessionAttempted.has(b.code) && !priorityCodes.includes(b.code)) {
+          priorityCodes.push(b.code);
+        }
+      });
+      startFetchLoop();
+    }
+
+    async function fetchBatch(codes, cache) {
+      const bibkeys = codes.map(c => `ISBN:${c}`).join(',');
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
+        const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (!resp.ok) return false;
+        const data = await resp.json();
+        codes.forEach(code => {
+          const apiBook = data[`ISBN:${code}`];
+          if (apiBook) {
+            const subjects = (apiBook.subjects || []).slice(0, 30).map(s => s.name || s);
+            cache[code] = {
+              title: apiBook.title || code,
+              author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
+              coverUrl: (apiBook.cover && apiBook.cover.large) || null,
+              subjects: subjects,
+              workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null,
+              fetchedAt: Date.now()
+            };
+          } else {
+            cache[code] = { title: code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null, notFound: true, fetchedAt: Date.now() };
+          }
+        });
+        saveCache(cache);
+        return true;
+      } catch (e) {
+        return false;
+      } finally {
+        codes.forEach(c => sessionAttempted.add(c));
       }
+    }
+
+    // Update book objects + rendered cards in place (no re-render, no scroll jump)
+    function refreshRenderedCards(codes, cache) {
+      const codeSet = new Set(codes);
+      allBooks.forEach(book => {
+        const c = cache[book.code];
+        if (codeSet.has(book.code) && c) {
+          book.title = c.title || book.code;
+          book.author = c.author || 'Unknown';
+          book.coverUrl = c.coverUrl || null;
+          book.subjects = c.subjects || [];
+        }
+      });
+      document.querySelectorAll('#bookGrid img.book-cover[data-isbn]').forEach(img => {
+        const isbn = img.dataset.isbn;
+        if (!codeSet.has(isbn)) return;
+        const c = cache[isbn];
+        const card = img.closest('.book-card');
+        if (!c || !card) return;
+        const titleEl = card.querySelector('.book-title');
+        const authorEl = card.querySelector('.book-author');
+        if (titleEl) titleEl.textContent = c.title || isbn;
+        if (authorEl) authorEl.textContent = c.author || 'Unknown';
+        if (c.coverUrl && !img.src.startsWith('data:') && img.src !== c.coverUrl) {
+          img.src = c.coverUrl;
+          img.style.display = '';
+          if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
+        }
+      });
+    }
+
+    async function startFetchLoop() {
+      if (fetchLoopRunning) return;
+      fetchLoopRunning = true;
+
+      const batchSize = 20;
+      const cache = getCache();
+      const totalNeeded = allBooks.filter(b => needsBookFetch(cache, b.code) && !sessionAttempted.has(b.code)).length;
 
       const progressEl = document.getElementById('bgCacheProgress');
       const barEl = document.getElementById('bgCacheBar');
       const textEl = document.getElementById('bgCacheText');
-
       const updateProgress = (current, total, text) => {
-        if (progressEl) progressEl.style.display = 'flex';
-        if (barEl) barEl.style.width = (current / total * 100) + '%';
+        if (progressEl) progressEl.style.display = total > 0 ? 'flex' : 'none';
+        if (barEl && total > 0) barEl.style.width = (current / total * 100) + '%';
         if (textEl) textEl.textContent = text;
       };
 
-      updateProgress(0, uncachedBooks.length, `Caching... 0/${uncachedBooks.length}`);
+      let processed = 0;
+      let failedBatches = 0;
+      if (totalNeeded > 0) updateProgress(0, totalNeeded, `Loading book info... 0/${totalNeeded}`);
 
-      for (let i = 0; i < uncachedBooks.length; i += batchSize) {
-        const batch = uncachedBooks.slice(i, i + batchSize);
-        const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
-        const batchEnd = Math.min(i + batchSize, uncachedBooks.length);
-
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 12000);
-          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
-          clearTimeout(timeoutId);
-
-          if (resp.ok) {
-            const data = await resp.json();
-            batch.forEach(book => {
-              const apiBook = data[`ISBN:${book.code}`];
-              if (apiBook) {
-                const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
-                cache[book.code] = {
-                  title: apiBook.title || book.code,
-                  author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
-                  coverUrl: (apiBook.cover && apiBook.cover.large) || null,
-                  subjects: subjects,
-                  workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
-                };
-              } else {
-                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
-              }
-            });
-            saveCache(cache);
-          } else {
-            batch.forEach(book => {
-              if (!cache[book.code] || !cache[book.code].title) {
-                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [] };
-              }
-            });
-            saveCache(cache);
-          }
-        } catch (e) {
-          // Mark as unknown on error
-          batch.forEach(book => {
-            if (!cache[book.code] || !cache[book.code].title) {
-              cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [] };
-            }
-          });
-          saveCache(cache);
+      while (true) {
+        // Build next batch: visible (priority) books first, then the rest in order
+        const batchCodes = [];
+        while (priorityCodes.length && batchCodes.length < batchSize) {
+          const code = priorityCodes.shift();
+          if (needsBookFetch(cache, code) && !sessionAttempted.has(code)) batchCodes.push(code);
         }
+        if (batchCodes.length < batchSize) {
+          for (const b of allBooks) {
+            if (batchCodes.length >= batchSize) break;
+            if (!batchCodes.includes(b.code) && needsBookFetch(cache, b.code) && !sessionAttempted.has(b.code)) {
+              batchCodes.push(b.code);
+            }
+          }
+        }
+        if (!batchCodes.length) break;
 
-        updateProgress(batchEnd, uncachedBooks.length, `Caching... ${batchEnd}/${uncachedBooks.length}`);
-        refreshCurrentPageBooks();
-        extractAllSubjects(getCache());
+        const ok = await fetchBatch(batchCodes, cache);
+        processed += batchCodes.length;
+        if (ok) {
+          failedBatches = 0;
+          refreshRenderedCards(batchCodes, cache);
+          updateStatsDisplay();
+        } else {
+          failedBatches++;
+        }
+        updateProgress(processed, totalNeeded, `Loading book info... ${processed}/${totalNeeded}${failedBatches ? ' (network issues)' : ''}`);
+
+        if (failedBatches >= 3) {
+          updateProgress(processed, totalNeeded, 'Network error - remaining books will retry on next reload');
+          break;
+        }
       }
 
-      updateProgress(uncachedBooks.length, uncachedBooks.length, 'Done');
-      // Refresh all pages with final cached data
-      const finalCache = getCache();
-      allBooks.forEach(book => {
-        const cached = finalCache[book.code];
-        if (cached) {
-          book.title = cached.title || book.code;
-          book.author = cached.author || 'Unknown';
-          book.coverUrl = cached.coverUrl || null;
-          book.subjects = cached.subjects || [];
-        }
-      });
-      // Extract all subjects
-      extractAllSubjects(finalCache);
-      renderBooks();
-      setTimeout(() => {
-        const container = document.getElementById('bgCacheProgress');
-        if (container) container.style.display = 'none';
-      }, 2000);
+      if (totalNeeded > 0 && failedBatches < 3) {
+        updateProgress(totalNeeded, totalNeeded, 'Done');
+      }
+      setTimeout(() => { if (progressEl) progressEl.style.display = 'none'; }, 3000);
 
-      // Second pass: fetch subjects from works API for books that have workKey but no subjects
-      fetchSubjectsFromWorks(finalCache);
+      extractAllSubjects(cache);
+      updateStatsDisplay();
+      fetchLoopRunning = false;
+
+      // Second pass: subjects from works API, then cover caching (chained inside)
+      fetchSubjectsFromWorks(cache);
+    }
+
+    function startParallelCaching() {
+      // Run caching in background without blocking UI
+      setTimeout(() => startFetchLoop(), 100);
     }
 
     async function fetchSubjectsFromWorks(cache) {
@@ -980,7 +1176,12 @@
         return c && c.workKey && (!c.subjects || c.subjects.length === 0);
       });
 
-      if (booksNeedingSubjects.length === 0) return;
+      if (booksNeedingSubjects.length === 0) {
+        checkAllDataLoaded();
+        // Start cover caching after book data is loaded
+        preloadAllCovers();
+        return;
+      }
 
       console.log('Fetching subjects from works API for', booksNeedingSubjects.length, 'books');
 
@@ -994,7 +1195,7 @@
             .then(r => r.json())
             .then(work => {
               if (work.subjects && work.subjects.length > 0) {
-                const subjects = work.subjects.slice(0, 10);
+                const subjects = work.subjects.slice(0, 30);
                 cache[book.code].subjects = subjects;
                 book.subjects = subjects;
               }
@@ -1002,286 +1203,42 @@
             .catch(() => {});
         });
         await Promise.all(promises);
-        saveCache(cache);
-        extractAllSubjects(cache);
       }
-    }
-
-    async function retryBatch(batch) {
-      const cache = getCache();
-      const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
-        const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
-        clearTimeout(timeoutId);
-
-        if (resp.ok) {
-          const data = await resp.json();
-          batch.forEach(book => {
-            const apiBook = data[`ISBN:${book.code}`];
-            if (apiBook) {
-              const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
-              cache[book.code] = {
-                title: apiBook.title || book.code,
-                author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
-                coverUrl: (apiBook.cover && apiBook.cover.large) || null,
-                subjects: subjects,
-                workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
-              };
-            }
-          });
-          saveCache(cache);
-          refreshCurrentPageBooks();
-        }
-      } catch {}
-    }
-
-    function refreshCurrentPageBooks() {
-      const cache = getCache();
-      const start = (page - 1) * pageSize;
-      const end = start + pageSize;
-      const pageBooks = filteredBooks.slice(start, end);
-
-      pageBooks.forEach((book, i) => {
-        if (cache[book.code]) {
-          book.title = cache[book.code].title || book.code;
-          book.author = cache[book.code].author || 'Unknown';
-          book.coverUrl = cache[book.code].coverUrl || null;
-          book.subjects = cache[book.code].subjects || [];
-        }
-      });
-
-      const cards = document.querySelectorAll('.book-card');
-      pageBooks.forEach((book, i) => {
-        if (cards[i]) {
-          const titleEl = cards[i].querySelector('.book-title');
-          const authorEl = cards[i].querySelector('.book-author');
-          const imgEl = cards[i].querySelector('.book-cover');
-          if (titleEl) titleEl.textContent = book.title || book.code;
-          if (authorEl) authorEl.textContent = book.author || 'Unknown';
-          if (imgEl && book.coverUrl) imgEl.src = book.coverUrl;
-        }
-      });
-    }
-
-    async function preloadAllBooks(callback) {
-      const cache = getCache();
-      const batchSize = 50;
-      const uncachedBooks = allBooks.filter(b => !cache[b.code] || !cache[b.code].title);
-
-      const updateGlobalProgress = (loaded, total) => {
-        const gBar = document.getElementById('globalProgressBar');
-        const gText = document.getElementById('globalProgressText');
-        const gContainer = document.getElementById('globalProgress');
-        if (gBar) gBar.style.width = (loaded / total * 100) + '%';
-        if (gText) gText.textContent = `${loaded}/${total}`;
-        if (gContainer) gContainer.style.display = 'none';
-      };
-
-      const updateProgress = (current, total, text) => {
-        const bBar = document.getElementById('batchProgressBar');
-        const bText = document.getElementById('batchProgressText');
-        if (bBar) bBar.style.width = (current / total * 100) + '%';
-        if (bText) bText.textContent = text;
-      };
-
-      const cachedCount = allBooks.filter(b => cache[b.code] && cache[b.code].title).length;
-      globalLoadedCount = cachedCount;
-      updateGlobalProgress(cachedCount, allBooks.length);
-
-      if (uncachedBooks.length === 0) {
-        updateGlobalProgress(allBooks.length, allBooks.length);
-        if (callback) callback();
-        return;
-      }
-
-      // Show skeleton while loading
-      showLoadingInList();
-      updateProgress(0, uncachedBooks.length, `Loading 0/${uncachedBooks.length}...`);
-
-      // Fetch in batches
-      for (let i = 0; i < uncachedBooks.length; i += batchSize) {
-        const batch = uncachedBooks.slice(i, i + batchSize);
-        const bibkeys = batch.map(b => `ISBN:${b.code}`).join(',');
-        const batchStart = i;
-        const batchEnd = Math.min(i + batchSize, uncachedBooks.length);
-
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 12000);
-          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
-          clearTimeout(timeoutId);
-
-          if (resp.ok) {
-            const data = await resp.json();
-            batch.forEach(book => {
-              const apiBook = data[`ISBN:${book.code}`];
-              if (apiBook) {
-                const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
-                cache[book.code] = {
-                  title: apiBook.title || book.code,
-                  author: (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown',
-                  coverUrl: (apiBook.cover && apiBook.cover.large) || null,
-                  subjects: subjects,
-                  workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
-                };
-              } else {
-                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
-              }
-            });
-            saveCache(cache);
-          } else {
-            batch.forEach(book => {
-              if (!cache[book.code] || !cache[book.code].title) {
-                cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
-              }
-            });
-            saveCache(cache);
-          }
-        } catch (e) {
-          // fetch failed - still mark as processed
-          batch.forEach(book => {
-            if (!cache[book.code] || !cache[book.code].title) {
-              cache[book.code] = { title: book.code, author: 'Unknown', coverUrl: null, subjects: [], workKey: null };
-            }
-          });
-          saveCache(cache);
-        }
-
-        globalLoadedCount += batch.length;
-        updateGlobalProgress(globalLoadedCount, allBooks.length);
-        updateProgress(batchEnd, uncachedBooks.length, `Loaded ${batchEnd}/${uncachedBooks.length}...`);
-      }
-
-      updateProgress(uncachedBooks.length, uncachedBooks.length, 'Complete');
-      updateGlobalProgress(allBooks.length, allBooks.length);
-      if (callback) callback();
+      saveCache(cache);
+      checkAllDataLoaded();
+      // Now start cover caching after all book data is loaded
+      preloadAllCovers();
     }
 
     function renderStats() {
       document.getElementById('statsCount').textContent = filteredBooks.length;
+      updateStatsDisplay();
     }
 
-    function showLoadingInList() {
-      document.getElementById('content').innerHTML = `
-        <div class="batch-progress" id="batchProgressContainer">
-          <div class="batch-progress-text" id="batchProgressText">Fetching book details...</div>
-          <div class="batch-progress-bar-wrap">
-            <div class="batch-progress-bar" id="batchProgressBar"></div>
-          </div>
-        </div>
-        <div class="book-grid">
-          ${Array(12).fill().map(() => `
-            <div class="book-card" style="animation-delay: 0s">
-              <div class="book-cover-wrap" style="background: linear-gradient(135deg, #292524 0%, #1c1917 100%);">
-                <div class="book-cover-placeholder" style="display:flex;">📖</div>
-              </div>
-              <div class="book-info">
-                <div class="book-title" style="height: 20px; background: var(--bg-elevated); border-radius: 4px;"></div>
-                <div class="book-author" style="height: 14px; width: 80px; background: var(--bg-elevated); border-radius: 4px; margin-top: 8px;"></div>
-              </div>
-            </div>
-          `).join('')}
-        </div>
-      `;
-    }
-
-    async function batchFetchPageBooks(callback) {
-      const start = (page - 1) * pageSize;
-      const slice = filteredBooks.slice(start, start + pageSize);
+    function updateStatsDisplay() {
       const cache = getCache();
-      const missing = [];
-      const toFetch = [];
+      let missingBooks = 0;
+      let missingCovers = 0;
 
-      const updateProgress = (current, total, text) => {
-        const bar = document.getElementById('batchProgressBar');
-        const textEl = document.getElementById('batchProgressText');
-        if (bar) bar.style.width = (current / total * 100) + '%';
-        if (textEl) textEl.textContent = text;
-      };
-
-      const updateGlobalProgress = (loaded) => {
-        const gBar = document.getElementById('globalProgressBar');
-        const gText = document.getElementById('globalProgressText');
-        const gContainer = document.getElementById('globalProgress');
-        if (gBar) gBar.style.width = (loaded / allBooks.length * 100) + '%';
-        if (gText) gText.textContent = `${loaded}/${allBooks.length} loaded`;
-        if (gContainer) gContainer.style.display = 'flex';
-      };
-
-      const totalBooks = slice.length;
-      const cachedCount = slice.filter(b => cache[b.code] && cache[b.code].title).length;
-      updateProgress(cachedCount, totalBooks, `Loading... ${cachedCount}/${totalBooks}`);
-      updateGlobalProgress(globalLoadedCount);
-
-      slice.forEach(book => {
-        if (cache[book.code] && cache[book.code].title) {
-          book.title = cache[book.code].title;
-          book.author = cache[book.code].author;
-          book.coverUrl = cache[book.code].coverUrl;
-          book.subjects = cache[book.code].subjects || [];
-        } else {
-          missing.push(book);
-          toFetch.push(book.code);
+      allBooks.forEach(book => {
+        const cached = cache[book.code];
+        if (!cached || (cached.title === book.code && cached.author === 'Unknown')) {
+          missingBooks++;
+        }
+        // Check if cover is cached in IndexedDB (idbCoverIndex) or has localStorage fallback
+        if (!idbCoverIndex.has(book.code) && !getImageCache()[book.code] && cached && cached.coverUrl) {
+          missingCovers++;
         }
       });
 
-      // Set fallback immediately - will be overwritten if API responds
-      missing.forEach(book => {
-        book.title = book.code;
-        book.author = 'Unknown';
-        book.coverUrl = null;
-        book.subjects = [];
-      });
+      const missingEl = document.getElementById('statsMissing');
+      const coversEl = document.getElementById('statsCovers');
+      if (missingEl) missingEl.textContent = `| ${missingBooks} not found`;
+      if (coversEl) coversEl.textContent = `| ${missingCovers} covers missing`;
+    }
 
-      // Force callback after 12s max regardless of fetch state
-      const forceTimeout = setTimeout(() => {
-        if (callback) callback();
-      }, 12000);
-
-      if (missing.length > 0) {
-        updateProgress(cachedCount, totalBooks, `Fetching ${missing.length} books...`);
-        try {
-          const bibkeys = toFetch.map(isbn => `ISBN:${isbn}`).join(',');
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 8000);
-          const resp = await fetch(`https://openlibrary.org/api/books?bibkeys=${bibkeys}&format=json&jscmd=data`, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          const data = await resp.json();
-
-          let fetchedCount = 0;
-          missing.forEach(book => {
-            const apiBook = data[`ISBN:${book.code}`];
-            if (apiBook) {
-              const subjects = (apiBook.subjects || []).slice(0, 10).map(s => s.name || s);
-              book.title = apiBook.title || book.code;
-              book.author = (apiBook.authors || []).map(a => a.name).join(', ') || 'Unknown';
-              book.coverUrl = (apiBook.cover && apiBook.cover.large) || null;
-              book.subjects = subjects;
-              cache[book.code] = {
-                title: book.title,
-                author: book.author,
-                coverUrl: book.coverUrl,
-                subjects: subjects,
-                workKey: apiBook.works && apiBook.works[0] ? apiBook.works[0].key : null
-              };
-              fetchedCount++;
-              globalLoadedCount++;
-              updateProgress(cachedCount + fetchedCount, totalBooks, `Loaded ${cachedCount + fetchedCount}/${totalBooks}`);
-              updateGlobalProgress(globalLoadedCount);
-            }
-          });
-          saveCache(cache);
-        } catch (e) {
-          updateProgress(totalBooks, totalBooks, 'Offline mode - using cached/fallback data');
-        }
-      } else {
-        updateProgress(totalBooks, totalBooks, 'All from cache');
-      }
-
-      clearTimeout(forceTimeout);
-      if (callback) callback();
+    function refreshStatsDisplay() {
+      updateStatsDisplay();
     }
 
     function filterBooks(search) {
@@ -1298,8 +1255,59 @@
         const matchSubject = !subjectFilter || (b.subjects && b.subjects.includes(subjectFilter));
         return matchSearch && matchSubject;
       });
-      page = 1;
+      sortBooks();
       renderBooks();
+      updateStatsDisplay();
+    }
+
+    function sortBooks() {
+      const cache = getCache();
+      const imgCache = getImageCache();
+
+      filteredBooks.sort((a, b) => {
+        const ca = cache[a.code] || {};
+        const cb = cache[b.code] || {};
+
+        const aHasCover = !!imgCache[a.code] || a.coverUrl;
+        const bHasCover = !!imgCache[b.code] || b.coverUrl;
+        const aHasDesc = !!(ca.description || ca.desc);
+        const bHasDesc = !!(cb.description || cb.desc);
+        const aHasTitle = ca.title && ca.title !== a.code;
+        const bHasTitle = cb.title && cb.title !== b.code;
+        const aHasAuthor = ca.author && ca.author !== 'Unknown';
+        const bHasAuthor = cb.author && cb.author !== 'Unknown';
+
+        // Level 1: has title, author, cover, description
+        const aL1 = (aHasTitle && aHasAuthor && aHasCover && aHasDesc) ? 1 : 0;
+        const bL1 = (bHasTitle && bHasAuthor && bHasCover && bHasDesc) ? 1 : 0;
+
+        // Level 2: has title, author, cover, no description
+        const aL2 = (aHasTitle && aHasAuthor && aHasCover && !aHasDesc) ? 1 : 0;
+        const bL2 = (bHasTitle && bHasAuthor && bHasCover && !bHasDesc) ? 1 : 0;
+
+        // Level 3: has title, author, cover
+        const aL3 = (aHasTitle && aHasAuthor && aHasCover) ? 1 : 0;
+        const bL3 = (bHasTitle && bHasAuthor && bHasCover) ? 1 : 0;
+
+        // Level 4: has title and author
+        const aL4 = (aHasTitle && aHasAuthor) ? 1 : 0;
+        const bL4 = (bHasTitle && bHasAuthor) ? 1 : 0;
+
+        // Level 5: has cover
+        const aL5 = (!aHasTitle && !aHasAuthor && aHasCover) ? 1 : 0;
+        const bL5 = (!bHasTitle && !bHasAuthor && bHasCover) ? 1 : 0;
+
+        // Level 6: nothing
+        const aL6 = (!aHasTitle && !aHasAuthor && !aHasCover) ? 1 : 0;
+        const bL6 = (!bHasTitle && !bHasAuthor && !bHasCover) ? 1 : 0;
+
+        // Sort by level priority (higher score = better = comes first)
+        const scoreA = aL1 * 64 + aL2 * 32 + aL3 * 16 + aL4 * 8 + aL5 * 4 + aL6 * 2;
+        const scoreB = bL1 * 64 + bL2 * 32 + bL3 * 16 + bL4 * 8 + bL5 * 4 + bL6 * 2;
+
+        if (scoreA !== scoreB) return scoreB - scoreA;
+        return 0;
+      });
     }
 
     function extractAllSubjects(cache) {
@@ -1346,6 +1354,20 @@
       filterBooks(document.getElementById('searchInput')?.value || '');
     }
 
+    function setDataSourceUI(mode) {
+      document.getElementById('src-server')?.classList.toggle('active', mode === 'server');
+      document.getElementById('src-local')?.classList.toggle('active', mode === 'local');
+    }
+
+    function useServerSource() {
+      setDataSourceUI('server');
+      loadBooks();
+    }
+
+    function useLocalSource() {
+      document.getElementById('fileInput').click();
+    }
+
     function changeSource(source) {
       currentSource = source;
       localStorage.setItem(SOURCE_KEY, source);
@@ -1381,9 +1403,31 @@
       }
     }
 
+    // ===== Infinite scroll rendering =====
+    let renderedCount = 0;
+    let scrollObserver = null;
+
+    function bookCardHTML(book, idx, imgCacheLS, coverUrlFn) {
+      const cachedImg = imgCacheLS[book.code];
+      const imgSrc = cachedImg || (book.coverUrl || coverUrlFn(book.code));
+      return `
+        <div class="book-card" onclick="openDetail(${idx})" style="animation-delay: ${(idx % pageSize) * 0.04}s">
+          <div class="book-cover-wrap">
+            <img class="book-cover" data-isbn="${escapeHtml(book.code)}" src="${escapeHtml(imgSrc)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+            <div class="book-cover-placeholder" style="display:none;">📖</div>
+            <div class="book-spine"></div>
+          </div>
+          <div class="book-info">
+            <div class="book-title">${escapeHtml(book.title || book.code)}</div>
+            <div class="book-author">${escapeHtml(book.author || 'Unknown')}</div>
+          </div>
+        </div>`;
+    }
+
     function renderBooks() {
       const content = document.getElementById('content');
-      const totalPages = Math.ceil(filteredBooks.length / pageSize);
+
+      if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
 
       if (!filteredBooks.length) {
         content.innerHTML = `
@@ -1396,43 +1440,62 @@
         return;
       }
 
-      const start = (page - 1) * pageSize;
-      const slice = filteredBooks.slice(start, start + pageSize);
-      const coverUrl = COVER_SOURCES[currentSource].getCoverUrl;
-
       content.innerHTML = `
-        <div class="book-grid">
-          ${slice.map((book, i) => `
-            <div class="book-card" onclick="openDetail(${start + i})" style="animation-delay: ${i * 0.05}s">
-              <div class="book-cover-wrap">
-                <img class="book-cover" src="${book.coverUrl || coverUrl(book.code)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
-                <div class="book-cover-placeholder" style="display:none;">📖</div>
-                <div class="book-spine"></div>
-              </div>
-              <div class="book-info">
-                <div class="book-title">${book.title || book.code}</div>
-                <div class="book-author">${book.author || 'Unknown'}</div>
-              </div>
-            </div>
-          `).join('')}
-        </div>
-        ${totalPages > 1 ? `
-          <div class="pagination">
-            <button class="page-btn" onclick="changePage(-1)" ${page === 1 ? 'disabled' : ''}>Prev</button>
-            <span class="page-info">${page} / ${totalPages}</span>
-            <button class="page-btn" onclick="changePage(1)" ${page === totalPages ? 'disabled' : ''}>Next</button>
-          </div>
-        ` : ''}
+        <div class="book-grid" id="bookGrid"></div>
+        <div id="loadMoreHint" style="text-align:center; padding: 32px 0 8px; font-size: 13px; color: var(--text-muted);"></div>
+        <div id="scrollSentinel" style="height: 1px;"></div>
       `;
+      renderedCount = 0;
+      appendNextChunk();
+
+      const sentinel = document.getElementById('scrollSentinel');
+      if (sentinel && 'IntersectionObserver' in window) {
+        scrollObserver = new IntersectionObserver((entries) => {
+          if (entries[0].isIntersecting) appendNextChunk();
+        }, { rootMargin: '800px' });
+        scrollObserver.observe(sentinel);
+      }
     }
 
-    function changePage(delta) {
-      const totalPages = Math.ceil(filteredBooks.length / pageSize);
-      const newPage = page + delta;
-      if (newPage >= 1 && newPage <= totalPages) {
-        page = newPage;
-        renderBooks();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+    function appendNextChunk() {
+      const grid = document.getElementById('bookGrid');
+      if (!grid || renderedCount >= filteredBooks.length) return;
+
+      const imgCacheLS = getImageCache();
+      const coverUrlFn = COVER_SOURCES[currentSource].getCoverUrl;
+      const next = filteredBooks.slice(renderedCount, renderedCount + pageSize);
+      const startIdx = renderedCount;
+
+      const tpl = document.createElement('template');
+      tpl.innerHTML = next.map((book, i) => bookCardHTML(book, startIdx + i, imgCacheLS, coverUrlFn)).join('');
+      const newImgs = Array.from(tpl.content.querySelectorAll('img.book-cover[data-isbn]'));
+      grid.appendChild(tpl.content);
+      renderedCount += next.length;
+
+      // Newly visible books jump the metadata fetch queue
+      queuePriorityFetch(next);
+
+      // Asynchronously swap in covers cached in IndexedDB
+      newImgs.forEach(async (img) => {
+        const isbn = img.dataset.isbn;
+        if (imgCacheLS[isbn]) return;
+        const cached = await getFromIDB(isbn);
+        if (cached && img.isConnected) {
+          img.src = cached;
+          img.style.display = '';
+          if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
+        }
+      });
+
+      const hint = document.getElementById('loadMoreHint');
+      if (hint) {
+        hint.textContent = renderedCount < filteredBooks.length
+          ? `${renderedCount} / ${filteredBooks.length} · scroll for more`
+          : `All ${filteredBooks.length} books shown`;
+      }
+      if (renderedCount >= filteredBooks.length && scrollObserver) {
+        scrollObserver.disconnect();
+        scrollObserver = null;
       }
     }
 
@@ -1456,13 +1519,19 @@
           <button class="modal-close" onclick="closeModal()">×</button>
         </div>
         <div class="modal-body">
-          <h2 class="modal-title" id="modalTitle">${title}</h2>
-          <p class="modal-author" id="modalAuthor">${author}</p>
-          <div class="progress-container" id="progressContainer">
+          <h2 class="modal-title" id="modalTitle">${escapeHtml(title)}</h2>
+          <p class="modal-author" id="modalAuthor">${escapeHtml(author)}</p>
+          <div id="progressContainer" style="margin: 16px auto; width: 100%; max-width: 300px;">
             <div class="progress-bar-bg">
               <div class="progress-bar" id="fetchProgress"></div>
             </div>
             <div class="progress-text">Fetching full details...</div>
+          </div>
+          <div id="imageCacheContainer" style="display:none; margin: 16px auto; width: 100%; max-width: 300px;">
+            <div class="progress-bar-bg">
+              <div class="progress-bar" id="imageCacheProgress" style="background: linear-gradient(90deg, #22c55e, #86efac);"></div>
+            </div>
+            <div class="progress-text" id="imageCacheText">Caching cover image...</div>
           </div>
           <div id="detailContent" style="display:none;">
             <div class="modal-grid" id="modalGrid1">
@@ -1502,9 +1571,9 @@
           </div>
           <div class="modal-section">
             <div class="modal-section-title">Record Info</div>
-            <div class="modal-uploader-info"><span>ISBN: ${book.code}</span></div>
-            ${book.user_id ? `<div class="modal-uploader-info"><span>Uploader: ${book.user_id}</span></div>` : ''}
-            ${book.timestamp ? `<div class="modal-uploader-info"><span>Added: ${book.timestamp}</span></div>` : ''}
+            <div class="modal-uploader-info"><span>ISBN: ${escapeHtml(book.code)}</span></div>
+            ${book.user_id ? `<div class="modal-uploader-info"><span>Uploader: ${escapeHtml(book.user_id)}</span></div>` : ''}
+            ${book.timestamp ? `<div class="modal-uploader-info"><span>Added: ${escapeHtml(book.timestamp)}</span></div>` : ''}
           </div>
         </div>
       `;
@@ -1521,7 +1590,7 @@
 
         if (data.subjects && data.subjects.length) {
           document.getElementById('mSubjects').innerHTML = data.subjects.map(s =>
-            `<span class="tag">${s}</span>`).join('');
+            `<span class="tag">${escapeHtml(typeof s === 'string' ? s : (s && s.name) || '')}</span>`).join('');
           document.getElementById('mSubjectsSection').style.display = 'block';
         }
 
@@ -1536,6 +1605,15 @@
       if (cached.title && cached.publisher) {
         fillDetails(cached);
         document.getElementById('progressContainer').style.display = 'none';
+
+        // Use cached image if available
+        const cachedImg = await getCachedImage(book.code);
+        if (cachedImg) {
+          document.querySelector('.modal-cover').src = cachedImg;
+        } else {
+          // Fallback to online cover
+          document.querySelector('.modal-cover').src = coverUrl;
+        }
       } else {
         let progress = 0;
         const progressBar = document.getElementById('fetchProgress');
@@ -1567,7 +1645,7 @@
             isbn13: (details.isbn_13 || []).join(', '),
             isbn10: (details.isbn_10 || []).join(', '),
             classification: (details.classifications?.lc_classifications || []).join(', '),
-            subjects: (details.subjects || []).slice(0, 10).map(s => s.name || s),
+            subjects: (details.subjects || []).slice(0, 30).map(s => s.name || s),
             description: description
           };
 
@@ -1584,15 +1662,25 @@
                     : workData.description.value || '';
                 }
                 if (workData.subjects && !fullData.subjects.length) {
-                  fullData.subjects = workData.subjects.slice(0, 10);
+                  fullData.subjects = workData.subjects.slice(0, 30);
                 }
               }
             } catch {}
           }
 
-          cache[book.code] = fullData;
+          // Merge with existing entry so coverUrl/workKey/subjects aren't lost
+          cache[book.code] = { ...cache[book.code], ...fullData };
+          if (!cache[book.code].subjects || !cache[book.code].subjects.length) {
+            cache[book.code].subjects = (cached.subjects || []);
+          }
           saveCache(cache);
           fillDetails(fullData);
+
+          // Use cached image if available, otherwise online
+          const cachedImg = await getCachedImage(book.code);
+          if (cachedImg) {
+            document.querySelector('.modal-cover').src = cachedImg;
+          }
         } catch {}
 
         clearInterval(progressInterval);
@@ -1617,20 +1705,226 @@
     }
 
     function saveCache(cache) {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+      } catch (e) {
+        console.error('Failed to save cache (storage quota?):', e);
+      }
+    }
+
+    function getImageCache() {
+      try { return JSON.parse(localStorage.getItem(IMAGE_CACHE_NAME) || '{}'); }
+      catch { return {}; }
+    }
+
+    function saveImageCache(cache) {
+      localStorage.setItem(IMAGE_CACHE_NAME, JSON.stringify(cache));
+    }
+
+    async function cacheImage(isbn) {
+      // Try to get from IndexedDB first
+      const cached = await getFromIDB(isbn);
+      if (cached) { idbCoverIndex.add(isbn); return cached; }
+
+      // Fetch and store in IndexedDB
+      const url = COVER_SOURCES[currentSource].getCoverUrl(isbn);
+      try {
+        const resp = await fetch(url);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          const base64 = await blobToBase64(blob);
+          await saveToIDB(isbn, base64);
+          return base64;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    // IndexedDB helpers for image storage
+    const DB_NAME = 'book_covers_db';
+    const DB_VERSION = 1;
+    const STORE_NAME = 'covers';
+    let dbPromise = null;
+
+    function openDB() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+        request.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'isbn' });
+          }
+        };
+      });
+      return dbPromise;
+    }
+
+    async function getFromIDB(isbn) {
+      try {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.get(isbn);
+          req.onsuccess = () => resolve(req.result ? req.result.data : null);
+          req.onerror = () => resolve(null);
+        });
+      } catch { return null; }
+    }
+
+    async function saveToIDB(isbn, data) {
+      try {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          store.put({ isbn, data });
+          tx.oncomplete = () => { idbCoverIndex.add(isbn); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch { return null; }
+    }
+
+    // Populate the in-memory cover index from IndexedDB at startup so
+    // stats and the export button reflect covers cached in prior sessions
+    async function loadIdbCoverIndex() {
+      try {
+        const db = await openDB();
+        await new Promise((resolve) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAllKeys();
+          req.onsuccess = () => {
+            (req.result || []).forEach(k => idbCoverIndex.add(k));
+            resolve();
+          };
+          req.onerror = () => resolve();
+        });
+        updateStatsDisplay();
+      } catch {}
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function getCachedImage(isbn) {
+      // Check IndexedDB first (primary cache)
+      const cached = await getFromIDB(isbn);
+      if (cached) return cached;
+      // Fallback to localStorage for backwards compatibility
+      const imgCache = getImageCache();
+      return imgCache[isbn] || null;
+    }
+
+    function preloadAllCovers() {
+      if (isPreloadingCovers) return;
+      isPreloadingCovers = true;
+
+      const progressEl = document.getElementById('imgCacheProgress');
+      const barEl = document.getElementById('imgCacheBar');
+      const textEl = document.getElementById('imgCacheText');
+
+      const imgCache = getImageCache();
+      const booksNeedingCover = allBooks.filter(b => b.coverUrl && !idbCoverIndex.has(b.code) && !imgCache[b.code]);
+
+      if (booksNeedingCover.length === 0) {
+        isPreloadingCovers = false;
+        checkAllDataLoaded();
+        return;
+      }
+
+      // Cache covers for currently visible books first
+      const renderedSet = new Set(filteredBooks.slice(0, renderedCount).map(b => b.code));
+      booksNeedingCover.sort((a, b) => (renderedSet.has(b.code) ? 1 : 0) - (renderedSet.has(a.code) ? 1 : 0));
+
+      if (progressEl) progressEl.style.display = 'flex';
+
+      const total = booksNeedingCover.length;
+      let cached = 0;
+      let failed = 0;
+
+      async function cacheOne(book, index) {
+        const result = await cacheImage(book.code);
+        if (result) {
+          cached++;
+        } else {
+          failed++;
+        }
+
+        const current = index + 1;
+        const percent = (current / total) * 100;
+        if (barEl) barEl.style.width = percent + '%';
+        if (textEl) textEl.textContent = `Caching covers... ${current}/${total} (${failed} failed)`;
+        updateStatsDisplay();
+      }
+
+      async function run() {
+        // Process in batches of 10 for better concurrency
+        const batchSize = 10;
+        for (let i = 0; i < booksNeedingCover.length; i += batchSize) {
+          const batch = booksNeedingCover.slice(i, i + batchSize);
+          await Promise.all(batch.map((book, j) => cacheOne(book, i + j)));
+        }
+
+        if (textEl) textEl.textContent = `Done: ${cached}/${total} cached, ${failed} failed`;
+        updateStatsDisplay();
+        checkAllDataLoaded();
+        isPreloadingCovers = false;
+
+        setTimeout(() => {
+          if (progressEl) progressEl.style.display = 'none';
+        }, 2000);
+      }
+
+      run();
     }
 
     function resetCache() {
-      localStorage.removeItem(CACHE_KEY);
+      // Clear ALL localStorage
+      localStorage.clear();
+
+      // Clear cached cover images in IndexedDB too
+      try {
+        dbPromise = null;
+        idbCoverIndex.clear();
+        indexedDB.deleteDatabase(DB_NAME);
+      } catch (e) {}
+
       globalLoadedCount = 0;
-      // Reset book data
-      allBooks.forEach(book => {
-        book.title = book.code;
-        book.author = 'Unknown';
-        book.coverUrl = null;
-      });
-      // Restart preload
-      initLibrary();
+      isAllDataLoaded = false;
+      isPreloadingCovers = false;
+
+      // Reset book list
+      allBooks = [];
+      filteredBooks = [];
+
+      // Hide export button
+      const exportBtn = document.getElementById('exportBtn');
+      if (exportBtn) exportBtn.style.display = 'none';
+
+      // Hide both progress bars
+      const imgProgress = document.getElementById('imgCacheProgress');
+      if (imgProgress) imgProgress.style.display = 'none';
+      const bgProgress = document.getElementById('bgCacheProgress');
+      if (bgProgress) bgProgress.style.display = 'none';
+
+      // Reset stats display
+      document.getElementById('statsCount').textContent = '0';
+      const missingEl = document.getElementById('statsMissing');
+      const coversEl = document.getElementById('statsCovers');
+      if (missingEl) missingEl.textContent = '';
+      if (coversEl) coversEl.textContent = '';
+
+      // Show file input
+      showFileInput();
     }
 
     document.getElementById('searchInput').addEventListener('input', (e) => filterBooks(e.target.value));
@@ -1644,11 +1938,52 @@
     updateSourceUI();
     checkOpenLibraryStatus();
     setInterval(checkOpenLibraryStatus, 30000);
+    loadIdbCoverIndex();
     loadBooks();
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
+
+    function exportToExcel() {
+      const exportBtn = document.getElementById('exportBtn');
+      if (exportBtn && exportBtn.disabled) return;
+
+      const cache = getCache();
+      const data = allBooks.map(book => {
+        const cached = cache[book.code] || {};
+        return {
+          'ISBN': book.code,
+          '书名': cached.title || book.code,
+          '简介': cached.description || '',
+          '主题': (cached.subjects || []).join('; '),
+          '上传时间': book.timestamp || '',
+          '上传人': book.user_id || ''
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Books');
+      XLSX.writeFile(wb, 'library_export.xlsx');
+    }
+
+    function checkAllDataLoaded() {
+      const cache = getCache();
+      const uncachedBooks = allBooks.filter(b => !cache[b.code] || !cache[b.code].title);
+      // Cover is considered cached if it's in IndexedDB (idbCoverIndex) or localStorage fallback
+      const uncachedCovers = allBooks.filter(b => b.coverUrl && !idbCoverIndex.has(b.code) && !getImageCache()[b.code]);
+
+      refreshStatsDisplay();
+
+      const exportBtn = document.getElementById('exportBtn');
+      if (exportBtn) {
+        exportBtn.style.display = 'flex';
+        exportBtn.disabled = !(uncachedBooks.length === 0 && uncachedCovers.length === 0);
+        exportBtn.style.opacity = exportBtn.disabled ? '0.5' : '1';
+      }
+    }
+
 
   </script>
 </body>
