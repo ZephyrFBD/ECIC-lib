@@ -946,11 +946,47 @@
         const sheet = data.Sheets[data.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(sheet);
 
+        const getCode = (row) => String(row['code'] || row['isbn'] || row['ISBN'] || row['书号'] || '').trim();
+
         allBooks = rows.map(row => ({
-          code: String(row['code'] || row['isbn'] || row['ISBN'] || row['书号'] || ''),
-          user_id: String(row['user_id'] || row['user'] || row['上传者'] || row['用户名'] || ''),
+          code: getCode(row),
+          user_id: String(row['user_id'] || row['user'] || row['上传者'] || row['用户名'] || row['上传人'] || ''),
           timestamp: String(row['timestamp'] || row['time'] || row['上传时间'] || '')
         })).filter(b => b.code && b.code.length > 5);
+
+        // If this file was produced by Export (or has metadata columns),
+        // import book details straight into the cache - no API needed
+        const cache = getCache();
+        let importedMeta = 0;
+        rows.forEach(row => {
+          const code = getCode(row);
+          if (!code || code.length <= 5) return;
+          const title = row['书名'] || row['title'] || row['Title'];
+          const author = row['作者'] || row['author'] || row['Author'];
+          const desc = row['简介'] || row['description'] || row['Description'];
+          const subjectsRaw = row['主题'] || row['subjects'] || row['Subjects'];
+          const cover = row['封面'] || row['coverUrl'] || row['cover'];
+          if (!title && !author && !desc && !subjectsRaw && !cover) return;
+
+          const existing = cache[code] || {};
+          cache[code] = {
+            ...existing,
+            title: String(title || existing.title || code),
+            author: String(author || existing.author || 'Unknown'),
+            coverUrl: (cover ? String(cover) : existing.coverUrl) || null,
+            description: desc ? String(desc) : (existing.description || ''),
+            subjects: subjectsRaw
+              ? String(subjectsRaw).split(/;\s*/).map(s => s.trim()).filter(Boolean)
+              : (existing.subjects || []),
+            workKey: existing.workKey || null,
+            fetchedAt: Date.now()
+          };
+          importedMeta++;
+        });
+        if (importedMeta > 0) {
+          saveCache(cache);
+          console.log('Imported metadata for', importedMeta, 'books from file');
+        }
 
         // Save book list to localStorage
         try {
@@ -1955,8 +1991,10 @@
         return {
           'ISBN': book.code,
           '书名': cached.title || book.code,
+          '作者': cached.author || '',
           '简介': cached.description || '',
           '主题': (cached.subjects || []).join('; '),
+          '封面': cached.coverUrl || '',
           '上传时间': book.timestamp || '',
           '上传人': book.user_id || ''
         };
